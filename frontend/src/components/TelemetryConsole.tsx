@@ -49,7 +49,7 @@ function TraceCard({ trace }: { trace: TraceItem }) {
           ) : (
             <Badge variant="amber">
               <Sparkles className="h-3 w-3" />
-              BEDROCK MISS • {trace.tokens} Tok
+              {trace.tokens > 0 ? `BEDROCK • ${trace.tokens} Tok` : "FORMATTED WITHOUT BEDROCK"}
             </Badge>
           )}
           <Badge variant={trace.encoding === "GSM-7" ? "emerald" : "cyan"}>
@@ -79,6 +79,19 @@ function TraceCard({ trace }: { trace: TraceItem }) {
       <p className="mt-1.5 rounded-lg border border-slate-800/80 bg-slate-900/70 px-3 py-2 font-mono text-xs text-emerald-300">
         {trace.reply}
       </p>
+
+      {trace.mandi_record && (
+        <p className="mt-1.5 text-xs text-slate-400">
+          {trace.mandi_record.source === "DATA_GOV_IN_LIVE"
+            ? "AGMARKNET"
+            : trace.mandi_record.source === "AGMARKNET_FALLBACK"
+              ? "Sample record"
+              : "Price unavailable"}
+          {" · "}{trace.mandi_record.market} {trace.mandi_record.commodity}
+          {trace.mandi_record.arrival_date && ` · ${trace.mandi_record.arrival_date}`}
+          {trace.mandi_record.modal_price && ` · Modal Rs${trace.mandi_record.modal_price}/qtl`}
+        </p>
+      )}
 
       {trace.raw_llm_reply && (
         <div className="mt-2">

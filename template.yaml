@@ -21,7 +21,19 @@ Parameters:
   TextBeeApiKey:
     Type: String
     Default: ""
+    NoEcho: true
     Description: Optional TextBee API key
+  TextBeeWebhookSecret:
+    Type: String
+    Default: ""
+    NoEcho: true
+  TextBeeDeviceId:
+    Type: String
+    Default: ""
+  TextBeeTestPhone:
+    Type: String
+    Default: ""
+    NoEcho: true
   DltEntityId:
     Type: String
     Default: ""
@@ -88,12 +100,21 @@ Resources:
         Variables:
           DDB_TABLE_NAME: !Ref CoreTable
           SQS_QUEUE_URL: !Ref QueryQueue
+          TEXTBEE_WEBHOOK_SECRET: !Ref TextBeeWebhookSecret
+          TEXTBEE_DEVICE_ID: !Ref TextBeeDeviceId
+          TEXTBEE_TEST_PHONE: !Ref TextBeeTestPhone
       Events:
         WebhookPost:
           Type: HttpApi
           Properties:
             ApiId: !Ref MissedCallHttpApi
             Path: /webhook
+            Method: POST
+        TextBeeWebhookPost:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref MissedCallHttpApi
+            Path: /webhook/textbee
             Method: POST
       Policies:
         - DynamoDBCrudPolicy:
@@ -116,6 +137,7 @@ Resources:
           DATA_GOV_API_KEY: !Ref DataGovApiKey
           TEXTBEE_SEND_URL: !Ref TextBeeSendUrl
           TEXTBEE_API_KEY: !Ref TextBeeApiKey
+          TEXTBEE_DEVICE_ID: !Ref TextBeeDeviceId
           DLT_ENTITY_ID: !Ref DltEntityId
           DLT_TEMPLATE_ID: !Ref DltTemplateId
       Events:

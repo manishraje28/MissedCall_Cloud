@@ -50,7 +50,7 @@ export default function App() {
         toast.success(
           matched.cache_hit
             ? `Cache HIT (${matched.latency_ms}ms) — 0 Bedrock Tokens`
-            : `Bedrock Nova Micro (${matched.latency_ms}ms) — 1-Seg ${matched.encoding}`,
+            : `${matched.tokens > 0 ? "Bedrock Nova Micro" : "Formatted reply"} (${matched.latency_ms}ms worker) — 1-Seg ${matched.encoding}`,
           { description: matched.reply }
         );
       }

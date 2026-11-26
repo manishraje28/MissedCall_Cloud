@@ -37,6 +37,13 @@ export interface TraceItem {
   cost_inr: number;
   status: string;
   pipeline_steps?: string[];
+  mandi_record?: {
+    source: string;
+    market: string;
+    commodity: string;
+    arrival_date?: string;
+    modal_price?: string;
+  };
 }
 
 export interface TelemetryStats {

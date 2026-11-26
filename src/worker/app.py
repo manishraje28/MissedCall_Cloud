@@ -19,8 +19,9 @@ from decimal import Decimal
 from typing import Any
 
 import boto3
+from botocore.exceptions import ClientError
 
-from applets import build_deterministic_fallback_reply, classify_intent, resolve_applet_data
+from applets import FOLLOWUP_ALIASES, SCHEME_COMMANDS, build_deterministic_fallback_reply, classify_intent, resolve_applet_data
 from gsm_guard import sanitize_and_fit_sms
 
 REGION = os.environ.get("AWS_REGION", "ap-south-1")
@@ -69,9 +70,9 @@ def invoke_nova_micro(
     return reply, in_tokens + out_tokens, in_tokens, out_tokens
 
 
-def dispatch_sms(phone_e164: str, message: str) -> str:
+def dispatch_sms(phone_e164: str, message: str, *, textbee_test: bool = False) -> str:
     """Dual-Mode Telecom Strategy: SNS_DLT | TEXTBEE_P2P | EMULATOR_ONLY."""
-    if SMS_MODE == "SNS_DLT":
+    if SMS_MODE == "SNS_DLT" and not textbee_test:
         sns.publish(
             PhoneNumber=phone_e164,
             Message=message,
@@ -83,9 +84,13 @@ def dispatch_sms(phone_e164: str, message: str) -> str:
         )
         return "SENT_SNS_DLT"
 
-    if SMS_MODE == "TEXTBEE_P2P":
-        endpoint = os.environ["TEXTBEE_SEND_URL"]
-        body = json.dumps({"recipients": [phone_e164], "message": message}).encode("utf-8")
+    if textbee_test:
+        endpoint = os.environ.get("TEXTBEE_SEND_URL") or "https://api.textbee.dev/api/v1/gateway/send-sms"
+        body = json.dumps({
+            "recipients": [phone_e164],
+            "message": message,
+            "deviceId": os.environ["TEXTBEE_DEVICE_ID"],
+        }).encode("utf-8")
         req = urllib.request.Request(
             endpoint,
             data=body,
@@ -96,7 +101,7 @@ def dispatch_sms(phone_e164: str, message: str) -> str:
             method="POST",
         )
         with urllib.request.urlopen(req, timeout=4.0) as resp:
-            return f"SENT_TEXTBEE_{resp.status}"
+            return f"ACCEPTED_TEXTBEE_{resp.status}"
 
     return "EMULATOR_ONLY"
 
@@ -129,23 +134,53 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, int]:
         job = json.loads(record["body"])
         trace_id = job.get("trace_id") or str(uuid.uuid4())[:12]
         phone = job["phone"]
+        textbee_sms_id = job.get("textbee_sms_id")
         channel = job.get("channel", "EMULATOR")
         raw_text = job.get("text", "KANDA LASALGAON").strip()
         lang_mode = job.get("lang", "mr-latn")
         simulate_rupee_trap = bool(job.get("simulate_rupee_trap", False))
         allow_unicode = lang_mode.endswith("-deva")
 
-        route = classify_intent(raw_text, channel)
+        now_epoch = int(time.time())
+        scheme = SCHEME_COMMANDS.get(raw_text) if textbee_sms_id else None
+        route_text = f"CHAT {raw_text}" if scheme else raw_text
+        conversation_key = {"PK": f"CONVERSATION#{phone}", "SK": "SCHEME"}
+        remember_topic = bool(textbee_sms_id)
+        if textbee_sms_id and raw_text in FOLLOWUP_ALIASES:
+            conversation = ddb.get_item(Key=conversation_key, ConsistentRead=True).get("Item") or {}
+            if conversation.get("expires_at", 0) <= now_epoch:
+                conversation = {}
+            topic = conversation.get("scheme", "NONE")
+            question = FOLLOWUP_ALIASES[raw_text]
+            route_text = f"FOLLOWUP {topic} {question}"
+            remember_topic = False
+            location = question.removeprefix("WHAT ABOUT ")
+            if topic == "MANDI" and question in {"WHEN", "HOW MUCH"} and conversation.get("command"):
+                route_text = conversation["command"]
+            elif topic == "MANDI" and question.startswith("WHAT ABOUT ") and location in {"PUNE", "VASHI", "LASALGAON"} and conversation.get("commodity"):
+                route_text = f"{conversation['commodity']} {location}"
+                remember_topic = True
+            elif topic == "RAIL" and question.startswith("WHAT ABOUT ") and location in {"HARBOUR", "CENTRAL"}:
+                route_text = f"RAIL {location}"
+                remember_topic = True
+        route = classify_intent(route_text, channel)
         intent = route["intent"]
         cache_pk = route["cache_pk"]
-        cache_sk = f"LANG#{lang_mode}"
-        now_epoch = int(time.time())
+        cache_sk = f"LANG#{lang_mode}#{'SOURCE_V4' if intent == 'ASK' else 'SOURCE_V2'}"
+        if intent == "MANDI" and os.environ.get("DATA_GOV_API_KEY"):
+            cache_sk += "#AGMARKNET"
+        mandi_record = None
 
         cached = None
         if not simulate_rupee_trap:
             cached = ddb.get_item(Key={"PK": cache_pk, "SK": cache_sk}).get("Item")
 
-        if cached and int(cached.get("expires_at", 0)) > now_epoch:
+        if (
+            cached
+            and int(cached.get("expires_at", 0)) > now_epoch
+            and (intent != "MANDI" or cached.get("mandi_record"))
+        ):
+            mandi_record = cached.get("mandi_record")
             sms_pkg = {
                 "text": cached["sms_text"],
                 "encoding": cached["encoding"],
@@ -163,23 +198,45 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, int]:
             pipeline_steps = ["API_GW", "SQS", "LAMBDA", "DDB_HIT", "GSM_GUARD", "SMS_OUT"]
         else:
             grounded_data = resolve_applet_data(route)
-            try:
-                raw_llm_reply, tokens_used, in_tokens, out_tokens = invoke_nova_micro(
-                    route["normalized_query"], grounded_data, lang_mode
-                )
-            except Exception:
+            if intent == "MANDI":
+                mandi_record = {
+                    field: str(grounded_data[field])
+                    for field in ("source", "market", "commodity", "arrival_date", "modal_price")
+                    if grounded_data.get(field) is not None
+                }
+            bedrock_used = False
+            tokens_used, in_tokens, out_tokens = 0, 0, 0
+            raw_llm_reply = None
+            if simulate_rupee_trap and grounded_data.get("source") in {"DATA_GOV_IN_LIVE", "AGMARKNET_FALLBACK"}:
+                try:
+                    raw_llm_reply, tokens_used, in_tokens, out_tokens = invoke_nova_micro(
+                        route["normalized_query"], grounded_data, lang_mode
+                    )
+                    bedrock_used = True
+                except Exception:
+                    pass
+            if raw_llm_reply is None:
                 raw_llm_reply = build_deterministic_fallback_reply(intent, grounded_data, lang_mode)
-                tokens_used, in_tokens, out_tokens = 0, 0, 0
 
-            if simulate_rupee_trap and not allow_unicode:
+            if grounded_data.get("source") == "AGMARKNET_FALLBACK":
+                raw_llm_reply = f"Sample {grounded_data['arrival_date']}: {raw_llm_reply}"
+
+            if simulate_rupee_trap and not allow_unicode and grounded_data.get("source") != "UNAVAILABLE":
                 raw_llm_reply = inject_rupee_trap(raw_llm_reply)
 
             sms_pkg = sanitize_and_fit_sms(raw_llm_reply, allow_unicode=allow_unicode)
             cache_hit = False
-            pipeline_steps = ["API_GW", "SQS", "LAMBDA", "DDB_MISS", "BEDROCK", "GSM_GUARD", "SMS_OUT"]
+            pipeline_steps = ["API_GW", "SQS", "LAMBDA", "DDB_MISS"]
+            if bedrock_used:
+                pipeline_steps.append("BEDROCK")
+            pipeline_steps.extend(["GSM_GUARD", "SMS_OUT"])
 
-            ddb.put_item(
-                Item={
+            if (
+                not simulate_rupee_trap
+                and grounded_data.get("source") != "UNAVAILABLE"
+                and not (cache_sk.endswith("#AGMARKNET") and grounded_data.get("source") == "AGMARKNET_FALLBACK")
+            ):
+                cache_item = {
                     "PK": cache_pk,
                     "SK": cache_sk,
                     "sms_text": sms_pkg["text"],
@@ -193,10 +250,31 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, int]:
                     "source_ts": now_epoch,
                     "expires_at": now_epoch + int(route["ttl_seconds"]),
                 }
-            )
+                if mandi_record:
+                    cache_item["mandi_record"] = mandi_record
+                ddb.put_item(Item=cache_item)
 
+        if textbee_sms_id:
+            try:
+                ddb.put_item(
+                    Item={"PK": f"TEXTBEE#{textbee_sms_id}", "SK": "DISPATCH", "expires_at": now_epoch + 31 * 86400},
+                    ConditionExpression="attribute_not_exists(PK)",
+                )
+            except ClientError as exc:
+                if exc.response["Error"]["Code"] != "ConditionalCheckFailedException":
+                    raise
+                continue
+            topic = scheme or (intent if intent in {"MANDI", "RAIL", "WATER"} else None)
+            if remember_topic and topic:
+                context_item = {
+                    **conversation_key, "scheme": topic, "expires_at": now_epoch + 1800,
+                    "command": route["normalized_query"],
+                }
+                if intent == "MANDI":
+                    context_item["commodity"] = route["params"]["commodity"]
+                ddb.put_item(Item=context_item)
         try:
-            delivery_status = dispatch_sms(phone, str(sms_pkg["text"]))
+            delivery_status = dispatch_sms(phone, str(sms_pkg["text"]), textbee_test=bool(textbee_sms_id))
         except Exception:
             delivery_status = "DISPATCH_ERROR_FALLBACK"
 
@@ -207,7 +285,7 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, int]:
 
         ddb.put_item(
             Item={
-                "PK": f"TRACE#{today_str}",
+                "PK": f"{'PRIVATE_TRACE' if textbee_sms_id else 'TRACE'}#{today_str}",
                 "SK": f"TS#{epoch_ms}#{trace_id[:8]}",
                 "trace_id": trace_id,
                 "channel": channel,
@@ -228,6 +306,7 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, int]:
                 "cost_inr": cost_inr,
                 "status": delivery_status,
                 "pipeline_steps": pipeline_steps,
+                **({"mandi_record": mandi_record} if mandi_record else {}),
                 "expires_at": now_epoch + 604800,  # 7-day TTL
             }
         )
