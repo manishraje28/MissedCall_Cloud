@@ -1,0 +1,248 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  MissedCall Cloud - Zero-Internet Serverless OS for Feature Phones (ap-south-1 Mumbai).
+  100% VPC-free, AWS Free Plan compliant, event-driven serverless stack with S3 + CloudFront OAC.
+
+Parameters:
+  SmsMode:
+    Type: String
+    Default: EMULATOR_ONLY
+    AllowedValues: [EMULATOR_ONLY, TEXTBEE_P2P, SNS_DLT]
+    Description: Dual-mode SMS dispatch strategy
+  DataGovApiKey:
+    Type: String
+    Default: ""
+    Description: Optional data.gov.in AGMARKNET API key (falls back cleanly if empty)
+  TextBeeSendUrl:
+    Type: String
+    Default: ""
+    Description: Optional TextBee Android SMS gateway webhook URL
+  TextBeeApiKey:
+    Type: String
+    Default: ""
+    Description: Optional TextBee API key
+  DltEntityId:
+    Type: String
+    Default: ""
+    Description: Optional TRAI DLT Principal Entity ID for SNS_DLT mode
+  DltTemplateId:
+    Type: String
+    Default: ""
+    Description: Optional TRAI DLT Content Template ID for SNS_DLT mode
+
+Globals:
+  Function:
+    Runtime: python3.12
+    Architectures: [arm64]
+
+Resources:
+  MissedCallHttpApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      CorsConfiguration:
+        AllowOrigins: ["*"]
+        AllowMethods: [GET, POST, OPTIONS]
+        AllowHeaders: [Content-Type, x-api-key]
+
+  CoreTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub "${AWS::StackName}-core"
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: PK
+          AttributeType: S
+        - AttributeName: SK
+          AttributeType: S
+      KeySchema:
+        - AttributeName: PK
+          KeyType: HASH
+        - AttributeName: SK
+          KeyType: RANGE
+      TimeToLiveSpecification:
+        AttributeName: expires_at
+        Enabled: true
+
+  QueryDLQ:
+    Type: AWS::SQS::Queue
+    Properties:
+      MessageRetentionPeriod: 1209600
+
+  QueryQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      VisibilityTimeout: 45
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt QueryDLQ.Arn
+        maxReceiveCount: 3
+
+  IngestFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/ingest/
+      Handler: app.handler
+      MemorySize: 128
+      Timeout: 10
+      Environment:
+        Variables:
+          DDB_TABLE_NAME: !Ref CoreTable
+          SQS_QUEUE_URL: !Ref QueryQueue
+      Events:
+        WebhookPost:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref MissedCallHttpApi
+            Path: /webhook
+            Method: POST
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref CoreTable
+        - SQSSendMessagePolicy:
+            QueueName: !GetAtt QueryQueue.QueueName
+
+  WorkerFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/worker/
+      Handler: app.handler
+      MemorySize: 256
+      Timeout: 25
+      Environment:
+        Variables:
+          DDB_TABLE_NAME: !Ref CoreTable
+          BEDROCK_MODEL_ID: apac.amazon.nova-micro-v1:0
+          SMS_MODE: !Ref SmsMode
+          DATA_GOV_API_KEY: !Ref DataGovApiKey
+          TEXTBEE_SEND_URL: !Ref TextBeeSendUrl
+          TEXTBEE_API_KEY: !Ref TextBeeApiKey
+          DLT_ENTITY_ID: !Ref DltEntityId
+          DLT_TEMPLATE_ID: !Ref DltTemplateId
+      Events:
+        SQSTrigger:
+          Type: SQS
+          Properties:
+            Queue: !GetAtt QueryQueue.Arn
+            BatchSize: 5
+            ScalingConfig:
+              MaximumConcurrency: 5
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref CoreTable
+        - Statement:
+            - Effect: Allow
+              Action:
+                - bedrock:InvokeModel
+              Resource:
+                - !Sub "arn:aws:bedrock:ap-south-1:${AWS::AccountId}:inference-profile/apac.amazon.nova-micro-v1:0"
+                - "arn:aws:bedrock:*::foundation-model/amazon.nova-micro-v1:0"
+            - Effect: Allow
+              Action:
+                - sns:Publish
+              Resource: "*"
+
+  TelemetryFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/telemetry/
+      Handler: app.handler
+      MemorySize: 128
+      Timeout: 10
+      Environment:
+        Variables:
+          DDB_TABLE_NAME: !Ref CoreTable
+          SMS_MODE: !Ref SmsMode
+      Events:
+        TracesGet:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref MissedCallHttpApi
+            Path: /traces
+            Method: GET
+        HealthGet:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref MissedCallHttpApi
+            Path: /health
+            Method: GET
+      Policies:
+        - DynamoDBReadPolicy:
+            TableName: !Ref CoreTable
+
+  FrontendBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+
+  CloudFrontOAC:
+    Type: AWS::CloudFront::OriginAccessControl
+    Properties:
+      OriginAccessControlConfig:
+        Name: !Sub "${AWS::StackName}-oac"
+        OriginAccessControlOriginType: s3
+        SigningBehavior: always
+        SigningProtocol: sigv4
+
+  FrontendDistribution:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      DistributionConfig:
+        Enabled: true
+        DefaultRootObject: index.html
+        HttpVersion: http2
+        Origins:
+          - Id: S3FrontendOrigin
+            DomainName: !GetAtt FrontendBucket.RegionalDomainName
+            S3OriginConfig:
+              OriginAccessIdentity: ""
+            OriginAccessControlId: !GetAtt CloudFrontOAC.Id
+        DefaultCacheBehavior:
+          TargetOriginId: S3FrontendOrigin
+          ViewerProtocolPolicy: redirect-to-https
+          AllowedMethods: [GET, HEAD, OPTIONS]
+          CachedMethods: [GET, HEAD]
+          Compress: true
+          # AWS Managed CachingOptimized policy
+          CachePolicyId: 658327ea-f89d-4fab-a63d-7e88639e58f6
+        CustomErrorResponses:
+          - ErrorCode: 403
+            ResponseCode: 200
+            ResponsePagePath: /index.html
+          - ErrorCode: 404
+            ResponseCode: 200
+            ResponsePagePath: /index.html
+
+  FrontendBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref FrontendBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: AllowCloudFrontServicePrincipalReadOnly
+            Effect: Allow
+            Principal:
+              Service: cloudfront.amazonaws.com
+            Action: s3:GetObject
+            Resource: !Sub "${FrontendBucket.Arn}/*"
+            Condition:
+              StringEquals:
+                AWS:SourceArn: !Sub "arn:aws:cloudfront::${AWS::AccountId}:distribution/${FrontendDistribution}"
+
+Outputs:
+  ApiEndpoint:
+    Description: HTTP API Gateway endpoint URL
+    Value: !Sub "https://${MissedCallHttpApi}.execute-api.${AWS::Region}.amazonaws.com"
+  FrontendBucketName:
+    Description: S3 bucket for static React/Vite frontend
+    Value: !Ref FrontendBucket
+  CloudFrontURL:
+    Description: Public HTTPS CloudFront URL (zero login wall)
+    Value: !Sub "https://${FrontendDistribution.DomainName}"
+  CloudFrontDistributionId:
+    Description: CloudFront Distribution ID for cache invalidation
+    Value: !Ref FrontendDistribution
