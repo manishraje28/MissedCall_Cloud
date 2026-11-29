@@ -276,6 +276,11 @@ def resolve_applet_data(route: dict[str, Any]) -> dict[str, Any]:
         return {"source": "UNAVAILABLE", "reply": f"{area}: No verified water notice in this service. Check {portal}."}
 
     query = params["query"]
+    if query == "HELP":
+        return {
+            "source": "OFFICIAL_GUIDANCE",
+            "reply": "Try ASK PM KISAN, ASK MAHADBT or KANDA LASALGAON. After a reply, text HOW MUCH? or SOURCE?",
+        }
     if query.startswith("CHAT ") and query[5:] in SCHEME_COMMANDS:
         scheme = SCHEME_COMMANDS[query[5:]]
         topic = "PM-KISAN" if scheme == "PM_KISAN" else "MahaDBT"

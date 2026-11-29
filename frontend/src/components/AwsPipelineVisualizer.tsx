@@ -1,95 +1,78 @@
-import { motion } from "framer-motion";
-import { Cpu, Database, Globe, Layers, MessageSquare, ShieldCheck, Sparkles } from "lucide-react";
-import { cn } from "@/lib/utils";
+import { ArrowDown, Check, Circle, MessageSquare, Minus, ShieldCheck } from "lucide-react";
+import gateway from "@/assets/aws/Amazon-API-Gateway.svg";
+import sqs from "@/assets/aws/Amazon-Simple-Queue-Service.svg";
+import lambda from "@/assets/aws/AWS-Lambda.svg";
+import dynamodb from "@/assets/aws/Amazon-DynamoDB.svg";
+import bedrock from "@/assets/aws/Amazon-Bedrock.svg";
 import type { TraceItem } from "@/lib/api";
 
-interface AwsPipelineVisualizerProps {
-  isRunning: boolean;
-  latestTrace?: TraceItem;
+export const PIPELINE_STAGES = [
+  { id: "API_GW", title: "Amazon API Gateway", detail: "Receives the text as an HTTP request.", icon: gateway, color: "purple" },
+  { id: "SQS", title: "Amazon SQS", detail: "Queues the request for processing.", icon: sqs, color: "pink" },
+  { id: "LAMBDA", title: "AWS Lambda", detail: "Reads the command and selects a service.", icon: lambda, color: "orange" },
+  { id: "DDB", title: "Amazon DynamoDB", detail: "Checks for a saved reply.", icon: dynamodb, color: "blue" },
+  { id: "BEDROCK", title: "Amazon Bedrock", detail: "Formats the optional AI demonstration.", icon: bedrock, color: "green" },
+  { id: "GSM_GUARD", title: "SMS encoding guard", detail: "Fits the answer into one SMS segment.", icon: null, color: "teal" },
+  { id: "SMS_OUT", title: "Reply to the phone", detail: "Displays the reply in the virtual SMS inbox.", icon: null, color: "blue" },
+] as const;
+
+export function didRunStage(id: string, trace: TraceItem) {
+  return id === "DDB"
+    ? Boolean(trace.pipeline_steps?.some((step) => step === "DDB_HIT" || step === "DDB_MISS"))
+    : Boolean(trace.pipeline_steps?.includes(id));
 }
 
-const NODES = [
-  { id: "API_GW", label: "API Gateway", sub: "HTTP API", icon: Globe },
-  { id: "SQS", label: "Amazon SQS", sub: "Burst Buffer", icon: Layers },
-  { id: "LAMBDA", label: "Worker", sub: "Arm64 Py3.12", icon: Cpu },
-  { id: "DDB", label: "DynamoDB", sub: "TTL Cache", icon: Database },
-  { id: "BEDROCK", label: "Nova Micro", sub: "APAC Profile", icon: Sparkles },
-  { id: "GSM_GUARD", label: "GSM-7 Guard", sub: "1-Seg Cap", icon: ShieldCheck },
-  { id: "SMS_OUT", label: "SMS Egress", sub: "DLT / TextBee", icon: MessageSquare },
-];
-
-export function AwsPipelineVisualizer({ isRunning, latestTrace }: AwsPipelineVisualizerProps) {
-  const isCacheHit = latestTrace?.cache_hit ?? false;
-
+export function AwsPipelineVisualizer({ activeStage, trace, waiting }: {
+  activeStage: number;
+  trace?: TraceItem;
+  waiting: boolean;
+}) {
   return (
-    <div className="rounded-xl border border-slate-800/90 bg-slate-900/75 p-3.5">
-      <div className="mb-2.5 flex items-center justify-between">
-        <span className="text-xs font-semibold uppercase tracking-wider text-slate-400">
-          Live AWS Serverless Pipeline (ap-south-1 Mumbai)
-        </span>
-        <span className="font-mono text-[11px] text-slate-400">
-          {isRunning
-            ? "Packet in flight..."
-            : latestTrace
-              ? isCacheHit
-                ? "Cache HIT — Bedrock Bypassed (0 Tokens)"
-                : "Cache MISS — Bedrock Synthesized & Cached"
-              : "Idle — Ready for Query"}
-        </span>
+    <section className="flow-station" aria-label="AWS request pipeline">
+      <div className="flow-heading">
+        <div><h2>AWS request pipeline</h2><p>{waiting ? "Waiting for the execution trace…" : trace ? "Replaying the steps recorded for this SMS." : "Send an SMS to see its path through AWS."}</p></div>
+        {trace && <span className="flow-cache">{trace.cache_hit ? "Cache hit" : "Cache miss"}</span>}
       </div>
-
-      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-7">
-        {NODES.map((node, idx) => {
-          const Icon = node.icon;
-          const isSkipped = Boolean(latestTrace && !isRunning && isCacheHit && node.id === "BEDROCK");
-          const isActive =
-            isRunning ||
-            (Boolean(latestTrace) && !isSkipped);
-
+      <ol className="flow-list">
+        {PIPELINE_STAGES.map((stage, index) => {
+          const active = activeStage === index;
+          const revealed = Boolean(trace && !waiting && (activeStage < 0 || index <= activeStage));
+          const ran = trace ? didRunStage(stage.id, trace) : false;
+          const status = active ? "Processing" : revealed ? (ran ? "Complete" : "Skipped") : "Ready";
+          let detail: string = stage.detail;
+          if (revealed && trace) {
+            if (stage.id === "DDB") detail = trace.cache_hit ? "Reused the cached reply." : "No saved reply for this request.";
+            if (stage.id === "BEDROCK") detail = ran ? `Formatted the demo reply using ${trace.tokens} tokens.` : trace.cache_hit ? "Skipped because the reply was cached." : "Skipped because a deterministic reply was used.";
+            if (stage.id === "GSM_GUARD") detail = `${trace.encoding} · ${trace.segments} SMS segment${trace.segments === 1 ? "" : "s"}${trace.saved_segments_vs_raw ? ` · saved ${trace.saved_segments_vs_raw}` : ""}`;
+          }
           return (
-            <motion.div
-              key={node.id}
-              initial={false}
-              animate={{
-                scale: isRunning ? [1, 1.03, 1] : 1,
-                opacity: isSkipped ? 0.45 : 1,
-              }}
-              transition={{
-                duration: 0.9,
-                repeat: isRunning ? Infinity : 0,
-                delay: idx * 0.08,
-              }}
-              className={cn(
-                "relative flex flex-col items-center rounded-lg border px-2 py-2.5 text-center transition-colors",
-                isSkipped
-                  ? "border-emerald-500/30 bg-emerald-950/20"
-                  : isRunning
-                    ? "border-[#FF9900]/70 bg-[#FF9900]/10"
-                    : isActive
-                      ? "border-emerald-500/40 bg-slate-950/80"
-                      : "border-slate-800 bg-slate-950/60"
-              )}
-            >
-              <Icon
-                className={cn(
-                  "mb-1 h-4 w-4",
-                  isSkipped
-                    ? "text-emerald-400/50"
-                    : isRunning
-                      ? "text-[#FF9900]"
-                      : isActive
-                        ? "text-emerald-400"
-                        : "text-slate-500"
-                )}
-              />
-              <span className="text-[11px] font-semibold text-slate-200 leading-tight">{node.label}</span>
-              <span className="mt-0.5 font-mono text-[9px] text-slate-400">
-                {isSkipped ? "SKIPPED (HIT)" : node.sub}
-              </span>
-            </motion.div>
+            <li key={stage.id} className="flow-node" data-status={status.toLowerCase()}>
+              {index < PIPELINE_STAGES.length - 1 && <div className="flow-line" aria-hidden="true"><ArrowDown size={12} /></div>}
+              <div className={`service-block service-${stage.color}`} aria-hidden="true">
+                {stage.icon ? <img src={stage.icon} alt="" width={40} height={40} /> : stage.id === "GSM_GUARD" ? <ShieldCheck size={27} /> : <MessageSquare size={26} />}
+              </div>
+              <div className="flow-node-text"><strong>{stage.title}</strong><p>{detail}</p></div>
+              <span className="flow-status">{status === "Complete" ? <Check size={14} /> : status === "Skipped" ? <Minus size={14} /> : <Circle size={10} />}{status}</span>
+            </li>
           );
         })}
-      </div>
-    </div>
+      </ol>
+      {trace && activeStage < 0 && (
+        <>
+          <div className="flow-measures"><span><strong>{trace.latency_ms} ms</strong> worker time</span><span><strong>{trace.units}</strong> {trace.encoding === "GSM-7" ? "septets" : "code units"}</span><span><strong>{trace.tokens}</strong> model tokens</span></div>
+          {trace.mandi_record && <p className="flow-measures">
+            {trace.mandi_record.source === "AGMARKNET_FALLBACK" ? "Sample record" : trace.mandi_record.source === "DATA_GOV_IN_LIVE" ? "AGMARKNET" : "Price unavailable"}
+            {" · "}{trace.mandi_record.market} {trace.mandi_record.commodity}{trace.mandi_record.arrival_date && ` · ${trace.mandi_record.arrival_date}`}
+          </p>}
+          {(trace.saved_segments_vs_raw ?? 0) > 0 && trace.raw_llm_reply && (
+            <details className="encoding-proof">
+              <summary>Compare SMS before and after encoding</summary>
+              <p><strong>Before · {trace.raw_encoding} · {trace.raw_segments} segment(s)</strong><br />{trace.raw_llm_reply}</p>
+              <p><strong>After · {trace.encoding} · {trace.segments} segment(s)</strong><br />{trace.reply}</p>
+            </details>
+          )}
+        </>
+      )}
+    </section>
   );
 }

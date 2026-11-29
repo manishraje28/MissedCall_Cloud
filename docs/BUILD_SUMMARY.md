@@ -1,28 +1,28 @@
-# Build Summary — MissedCall Cloud
-**Region:** `ap-south-1` (AWS Asia Pacific — Mumbai)  
-**Deployment:** 100% VPC-Free, Event-Driven Serverless via AWS SAM (`template.yaml`)  
-**Live Prototype:** https://d2c7qf5fnxe561.cloudfront.net  
+# MissedCall Cloud
+## Build summary
 
----
+Campus to Cloud Hackathon · Techfest, IIT Bombay · 29 November 2026
 
-## 1. AWS Services Used & Engineering Rationale
+### What we built
+A React and TypeScript browser handset and a physical SMS pilot share a serverless backend deployed in AWS Mumbai (ap-south-1). The browser lets judges send commands and see a request-specific trace. The physical pilot uses an Android TextBee gateway and an approved test number.
 
-| Layer | AWS Service | Why Chosen & Free Plan Compliance |
-| :--- | :--- | :--- |
-| **Edge & Static UI** | **Amazon S3 + CloudFront (OAC)** | Hosts the React + Vite Feature-Phone Emulator & Live Telemetry Console over HTTPS with zero login wall, zero EC2 instances, and zero public IPv4 fees ($0.12/day avoided). |
-| **Webhook Ingress** | **Amazon API Gateway (HTTP API)** | Low-latency, 71% cheaper than REST API ($1.00/1M vs $3.50/1M), handles `POST /webhook`, `GET /traces`, and `GET /health` with strict CORS. |
-| **Validation & Rate Limit** | **AWS Lambda (`IngestFunction`, Arm64, 128 MB)** | Validates E.164 numbers, atomically increments DynamoDB daily rate limits (`<= 15/day` real numbers), enqueues to SQS, and returns `202 Accepted` fast so telco webhooks never time out. |
-| **Burst Buffering** | **Amazon SQS Standard + DLQ** | Decouples 8–10 PM rural inquiry bursts and sudden Mumbai rail-disruption spikes (`maxReceiveCount: 3` to `QueryDLQ`), with `ScalingConfig: MaximumConcurrency: 5` protecting account quotas. |
-| **OS Kernel & Router** | **AWS Lambda (`WorkerFunction`, Arm64, 256 MB)** | Executes DynamoDB TTL cache lookup, routes 4 Bharat OS applets (`MANDI`, `RAIL`, `WATER`, `ASK`), invokes Bedrock Nova Micro, runs the deterministic GSM-7 guard, and dispatches SMS. |
-| **State & Cache** | **Amazon DynamoDB (On-Demand + TTL)** | Single-table design (`MissedCallCloudCore`) storing `CACHE#` (6h/15m/12h/24h TTL), `RATE#` (24h TTL), `TRACE#` (7d TTL), and `USER#` profiles with zero idle cost. |
-| **Indic NLP & Synthesis** | **Amazon Bedrock (`apac.amazon.nova-micro-v1:0`)** | APAC cross-region inference profile invoked via `converse()` (`temperature: 0.1`, `maxTokens: 90`) for colloquial Marathi/Hinglish/English formatting grounded strictly in live JSON facts. |
-| **SMS Egress** | **Amazon SNS + Dual-Mode Strategy** | `SMS_MODE` supports `EMULATOR_ONLY` (live CloudFront demo), `TEXTBEE_P2P` (zero-DLT Android SIM gateway for physical keypad phone demos), and `SNS_DLT` (production India Service Implicit DLT with `EntityId` + `TemplateId`). |
-| **Observability & Guardrails** | **Amazon CloudWatch + AWS Budgets** | Live Lambda/API telemetry logs and a hard \$5 spend alert. |
+### Development process
+1. Built the browser handset and AWS request path. An HTTP API accepts a command, an ingest Lambda applies a rate limit, and Amazon SQS buffers accepted requests.
+2. Implemented utility routing, DynamoDB caching, and short-lived SMS conversation context. A worker Lambda processes the queue and returns deterministic replies for the supported scheme guidance and data paths.
+3. Added the GSM-7 guard and an optional Bedrock Nova Micro demonstration. The guard normalizes unsupported characters and fits the reply into one SMS segment. The demo shows how replacing the rupee symbol with Rs can reduce the segment count.
+4. Connected TextBee, verified inbound and outbound SMS on two phones, and added authenticated provider ingress, a test-number allowance, and private SMS traces.
+5. Published the browser demo on S3 and CloudFront. The animated pipeline replays the recorded stages for the matching trace ID and marks stages the worker skipped.
 
----
+### AWS services and their roles
+- API Gateway HTTP API accepts browser and signed TextBee webhooks and exposes health and public telemetry.
+- AWS Lambda handles ingest, background processing and read-only telemetry. Amazon SQS separates requests from work and includes a dead-letter queue.
+- Amazon DynamoDB stores response cache entries, rate counters, short-lived conversation context and execution traces with expiration timestamps.
+- Amazon Bedrock runs the optional Nova Micro formatting demo. Normal scheme replies use fixed, source-backed text.
+- Amazon S3 and CloudFront host the public frontend. Amazon CloudWatch Logs records Lambda executions. AWS SAM defines the deployable stack.
 
-## 2. Key Engineering Challenges Solved
-1. **The Unicode `₹` (U+20B9) Billing Trap (`src/worker/gsm_guard.py`):** A single `₹` symbol flips an SMS from GSM-7 (160 septets/seg) to UCS-2 (70 chars/seg), doubling cost. Our deterministic post-LLM sanitizer replaces `₹` → `Rs`, normalizes smart quotes/dashes, strips emojis, tracks 2-septet extended chars (`^{}\\[~]|€`), and hard-caps every message + ` -MCC` footer to **1 segment** (`<= 160` GSM-7 septets or `<= 70` UCS-2 chars).
-2. **Post-July 2025 AWS Free Plan Compliance:** Avoids VPCs, NAT Gateways, EC2, public IPv4s, and Free-Plan-blocked services (Athena, Aurora, CodeDeploy, CloudShell, Firehose, Global Accelerator). Uses `ScalingConfig: MaximumConcurrency: 5` on the SQS event source mapping so it respects new-account Lambda concurrency quotas.
-3. **TRAI DLT Compliance Strategy:** Cleanly decouples commercial India A2P DLT (`SNS_DLT`) from zero-KYC student hackathon testing (`TEXTBEE_P2P` / `EMULATOR_ONLY`) via a single environment variable.
-4. **Live `data.gov.in` AGMARKNET Resilience:** Enforces a strict `4.0s` HTTP timeout on `resource_id: 9ef84268-d588-465a-a308-a864a43d0070` with a realistic fallback dataset so live demos never hang or fail.
+### Verification and scope
+The team verified a real SMS round trip, browser replies and the animated AWS trace. The repository includes four encoding tests, including a 20-prompt case. To inspect a request, match the trace ID returned by POST /webhook with GET /traces. Live mandi API access is pending. Rail and water report when verified data is unavailable. Missed calls are simulated in the browser.
+
+### Links
+- [Live prototype](https://d2c7qf5fnxe561.cloudfront.net/)
+- [Code repository](https://github.com/manishraje28/MissedCall_Cloud)

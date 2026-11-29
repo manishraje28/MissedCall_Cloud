@@ -124,7 +124,13 @@ export async function sendWebhook(payload: WebhookPayload): Promise<WebhookRespo
     let reply = "PM-KISAN: Rs 6000/yr (3 installments). Complete e-KYC at CSC. -MCC";
     let rawLlm = "PM-KISAN: ₹6000/yr (3 installments). Complete e-KYC at CSC.";
 
-    if (cmd.includes("KANDA") || cmd.includes("MANDI") || cmd === "1") {
+    if (cmd === "FOLLOWUP PM_KISAN HOW MUCH") {
+      reply = "PM-KISAN: Eligible families receive Rs6000/year in 3 instalments of Rs2000. Source: pmkisan.gov.in. -MCC";
+      rawLlm = reply;
+    } else if (cmd === "FOLLOWUP PM_KISAN HOW DO I APPLY") {
+      reply = "PM-KISAN: Use New Farmer Registration at pmkisan.gov.in or ask a Common Service Centre (CSC) for help. -MCC";
+      rawLlm = reply;
+    } else if (cmd.includes("KANDA") || cmd.includes("MANDI") || cmd === "1") {
       intent = "MANDI";
       reply = isDeva
         ? "लासलगाव कांदा: दर ₹2150/क्विं (1800-2400). -MCC"
@@ -150,7 +156,7 @@ export async function sendWebhook(payload: WebhookPayload): Promise<WebhookRespo
         : "TMC Ward 4 (Wagle): Supply 6:30–8:30 AM. Alert: 10% cut Fri 10AM–4PM.";
     }
 
-    const cacheKey = `${intent}:${payload.lang}`;
+    const cacheKey = `${cmd}:${payload.lang}`;
     const existing = !payload.simulate_rupee_trap ? localCache.get(cacheKey) : undefined;
     const cacheHit = Boolean(existing);
     const savedSegs = payload.simulate_rupee_trap || isDeva ? (isDeva ? 2 : 1) : 0;
