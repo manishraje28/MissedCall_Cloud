@@ -23,7 +23,7 @@ export interface TraceItem {
   channel: ChannelType;
   phone_masked: string;
   raw_query: string;
-  intent: "MANDI" | "WEATHER" | "RAIL" | "WATER" | "ASK" | "SAFE" | "SOS" | "HELP" | "WATER_REPORT" | "WATER_STATUS" | "TRAIN_REPORT" | "TRAIN_STATUS" | "AIR" | "MSP" | "CERTIFICATE" | "ALERT" | "ALERT_SUB" | "FRAUD" | "WAGE" | "RATION_HAQ" | "PIN" | "FAKE_UNI";
+  intent: "MANDI" | "WEATHER" | "RAIL" | "WATER" | "ASK" | "SAFE" | "SOS" | "HELP" | "WATER_REPORT" | "WATER_STATUS" | "TRAIN_REPORT" | "TRAIN_STATUS" | "AIR" | "MSP" | "CERTIFICATE" | "ALERT" | "ALERT_SUB" | "FRAUD" | "WAGE" | "RATION_HAQ" | "PIN" | "FAKE_UNI" | "SCAM_CHECK";
   sos_alerts?: number;
   guardrail?: string;
   reply: string;
@@ -118,6 +118,7 @@ export interface StatsSummary {
   bedrock_tokens: number;
   cache_hits: number;
   sos_alerts: number;
+  scams_flagged?: number;
   aws_cost_inr: number;
   aws_cost_per_answer_inr: number | null;
 }

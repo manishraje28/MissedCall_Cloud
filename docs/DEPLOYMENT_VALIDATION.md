@@ -40,6 +40,15 @@ Python 3.12 was not installed locally (tests ran on Python 3.13). The functions 
 - Both AWS stacks remain deployed, including their scheduled alert pollers.
 - `main` has not been merged. Complete the real-phone checks below before merging `demo-day`.
 
+## Code changes after this validation (not yet deployed)
+
+- Scam check for forwarded SMS (`src/worker/scamcheck.py`), a `SCAM_CHECK` pipeline step and a browser example.
+- Pension fallback: when Bedrock's answer is rejected (not grounded, blocked by Guardrails, too long or malformed) and the question names a scheme in `schemes.json`, the reply is that verified entry instead of the helpline referral. The model's rejected text is still never sent.
+- Replies in the language typed: scam check, fraud, SOS, water/train reports and MSP have Marathi and Hindi templates (Roman and Devanagari), with Roman or English used when Devanagari would not fit one SMS. The fixed-reply path no longer strips Devanagari.
+- A scams-flagged counter in `/stats`, the Live impact panel and the CloudWatch dashboard (`ScamsFlagged`).
+- Python tests: 444 passed on Python 3.12. The frontend production build passed.
+- Redeploy both stacks and rerun the smoke script before relying on these on stage.
+
 ## Phone checklist
 
 Keep the Samsung gateway online with TextBee gateway and Receive SMS enabled. The second phone can have Wi-Fi and mobile data off, but needs cellular SMS service.
